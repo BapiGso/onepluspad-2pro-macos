@@ -87,17 +87,23 @@ void program(Hw &hw, uint64_t b, const Saved &s, uint32_t sw, uint32_t sh,
   hw.wr(b + 0x000, size);
   hw.wr(b + 0x008, ((sy + y.first) << 16) | (sx + x.first));
   hw.wr(b + 0x038, s.value[2] | (1u << 31));  // explicit pixel-extension region
+  // Seam probe, one variant per pipe start (the boundary at the pipe's left): VIG1 (x 848) preload H=2,
+  // VIG2 (x 1696) one real pixel fetched left of the range (left_ftch), VIG3 (x 2544) the first pixel
+  // repeated once to the left (left_rpt). LR = right_ftch<<24 | right_rpt<<16 | left_ftch<<8 | left_rpt,
+  // REQ_PIXELS widened by the extension (Linux dpu_hw_sspp.c dpu_hw_sspp_setup_pe_config).
+  const uint32_t lr = s.x == 1696 ? (1u << 8) : s.x == 2544 ? 1u : 0u;
+  const uint32_t req = lr ? size + 1 : size;
   for (unsigned c = 0; c < 3; ++c) {
     const uint32_t ext = 0x100 + c * 0x10;
-    hw.wr(b + ext, 0);
+    hw.wr(b + ext, lr);
     hw.wr(b + ext + 4, 0);
-    hw.wr(b + ext + 8, size);
+    hw.wr(b + ext + 8, req);
   }
   hw.wr(b + 0xa10, x.step);
   hw.wr(b + 0xa14, y.step);
   hw.wr(b + 0xa18, x.step);
   hw.wr(b + 0xa1c, y.step);
-  hw.wr(b + 0xa20, kPreloadH4V2);  // QSEED4 preload H=4, V=2
+  hw.wr(b + 0xa20, s.x == 848 ? (2u << 24) | (2u << 16) | (2u << 8) | 2u : kPreloadH4V2);
   hw.wr(b + 0xa40, size);
   hw.wr(b + 0xa44, size);
   hw.wr(b + 0xa48, (s.h << 16) | s.w);
