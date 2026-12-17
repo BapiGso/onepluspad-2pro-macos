@@ -87,11 +87,15 @@ void program(Hw &hw, uint64_t b, const Saved &s, uint32_t sw, uint32_t sh,
   hw.wr(b + 0x000, size);
   hw.wr(b + 0x008, ((sy + y.first) << 16) | (sx + x.first));
   hw.wr(b + 0x038, s.value[2] | (1u << 31));  // explicit pixel-extension region
+  // Seam probe 3, real pixels fetched left of each pipe's range (pixel extension left_ftch, LR bits 15:8,
+  // REQ_PIXELS widened to match, Linux dpu_hw_sspp.c setup_pe_config): VIG1 (x 848) 2, VIG2 (x 1696) 3,
+  // VIG3 (x 2544) 1.
+  const uint32_t ftch = s.x == 848 ? 2u : s.x == 1696 ? 3u : s.x == 2544 ? 1u : 0u;
   for (unsigned c = 0; c < 3; ++c) {
     const uint32_t ext = 0x100 + c * 0x10;
-    hw.wr(b + ext, 0);
+    hw.wr(b + ext, ftch << 8);
     hw.wr(b + ext + 4, 0);
-    hw.wr(b + ext + 8, size);
+    hw.wr(b + ext + 8, size + ftch);
   }
   hw.wr(b + 0xa10, x.step);
   hw.wr(b + 0xa14, y.step);
@@ -101,13 +105,9 @@ void program(Hw &hw, uint64_t b, const Saved &s, uint32_t sw, uint32_t sh,
   hw.wr(b + 0xa40, size);
   hw.wr(b + 0xa44, size);
   hw.wr(b + 0xa48, (s.h << 16) | s.w);
-  // Seam probe 2, horizontal initial phase per pipe start (21 fractional bits, register masked to 21 bits):
-  // VIG1 (x 848) one step, VIG2 (x 1696) half a step, VIG3 (x 2544) minus half a step in two's complement.
-  const uint32_t phase = s.x == 848 ? x.step : s.x == 1696 ? x.step / 2
-                    : s.x == 2544 ? (0u - x.step / 2) & 0x1FFFFF : 0u;
-  hw.wr(b + 0xa90, phase);
+  hw.wr(b + 0xa90, 0);
   hw.wr(b + 0xa94, 0);
-  hw.wr(b + 0xa98, phase);
+  hw.wr(b + 0xa98, 0);
   hw.wr(b + 0xa9c, 0);
   hw.wr(b + 0xa04, kOpModeBilinearOpaque);  // RGB8, bilinear, blend, scaler enabled; base is opaque
 }
