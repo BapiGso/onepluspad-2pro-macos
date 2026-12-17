@@ -61,7 +61,7 @@ int main()
     assert(h.rd(b + 0xa04) == kOpModeBilinearOpaque);
     assert(h.rd(b + 8) == 2261);
     assert(h.rd(b) == ((3200u << 16) | 1130) && h.rd(b + 0xa40) == h.rd(b));
-    for (unsigned r = 0xa90; r <= 0xa9c; r += 4)
+    for (unsigned r = 0xa94; r <= 0xa9c; r += 8)  // seam probe 2 sets the horizontal phases
         assert(h.rd(b + r) == 0);
     assert(h.rd(b + 0xc) == original[b + 0xc]);
     restore(h, b, s);
