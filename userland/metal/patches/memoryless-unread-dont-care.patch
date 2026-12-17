@@ -1,0 +1,60 @@
+SPDX-License-Identifier: MIT
+
+46e7cc96's DontCare loads: a memoryless color no draw reads was cleared, which Turnip counts as clear bandwidth
+
+clear_reach::dont_care_loads turns a memoryless color's DontCare load into a clear to zero in every pass that draws, Metal's
+answer where a fragment reads it (framebuffer fetch). WindowServer's full-screen composition passes carry a memoryless color
+no draw reads; its clear added the color's bytes per pixel to Turnip's SYSMEM bandwidth estimate (tu_pass.cc
+tu_render_pass_bandwidth_config) and moved the 3392x2400 linear pass to GMEM (#323). A memoryless color is never stored, so
+one that no draw reads (end_pass's viewed colors) and nothing resolves shows no texel: it keeps DONT_CARE. A pass that
+executes render commands records their draws later and keeps the clear.
+
+diff --git a/crates/metal2vulkan-runtime/src/clear_reach.rs b/crates/metal2vulkan-runtime/src/clear_reach.rs
+index baa0a58..6b99e62 100644
+--- a/crates/metal2vulkan-runtime/src/clear_reach.rs
++++ b/crates/metal2vulkan-runtime/src/clear_reach.rs
+@@ -334,6 +334,7 @@ pub(super) fn dont_care_loads(
+     reach: PassReach,
+     unstored: UnstoredLoads,
+     copies_in: [bool; 2],
++    read: &[bool],
+ ) -> DontCareLoads {
+     let load = match reach {
+         PassReach::Nothing => LoadAction::Load,
+@@ -355,9 +356,14 @@ pub(super) fn dont_care_loads(
+         // A memoryless color reads zero in every tile a draw touches, the only tiles where a
+         // fragment reads it (an Apple M4: a framebuffer fetch of one read 0 in
+         // 52 runs of 52, also after a pass that cleared other bytes into the tiles), and it is
+-        // never stored: a clear to zero is Metal's answer exactly, in a pass that draws.
++        // never stored: a clear to zero is Metal's answer exactly, in a pass that draws. One no
++        // draw reads (`read`) and nothing resolves shows no texel of it: it stays `DontCare`,
++        // which costs a tiling driver no clear bandwidth (Turnip's autotune counts a clear).
+         if color.load == LoadAction::DontCare && color.memoryless {
+-            if reach != PassReach::Nothing {
++            let shown = read.get(index).copied().unwrap_or(true)
++                || color.resolve.is_some()
++                || color.copied_resolve.is_some();
++            if reach != PassReach::Nothing && shown {
+                 color.load = LoadAction::Clear;
+                 color.clear = dont_care_clear(color.target.texture.pixel_format());
+             }
+diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
+index 9ade578..80403a4 100644
+--- a/crates/metal2vulkan-runtime/src/render.rs
++++ b/crates/metal2vulkan-runtime/src/render.rs
+@@ -5078,7 +5078,14 @@ impl RenderLowering {
+             },
+             None => [true; 2],
+         };
+-        let dont_care = clear_reach::dont_care_loads(&mut layout, reach, unstored, copies_in);
++        // The colors a draw reads (`viewed`), or every color in a pass that executes render
++        // commands, whose draws record later: a memoryless one no draw reads keeps its `DontCare`
++        // load (`clear_reach::dont_care_loads`).
++        let read: Vec<bool> = (0..layout.colors.len())
++            .map(|index| executes || viewed.contains(index))
++            .collect();
++        let dont_care =
++            clear_reach::dont_care_loads(&mut layout, reach, unstored, copies_in, &read);
+         // A depth whose `DontCare` load took a clear: at a NaN clear depth, which the device's
+         // clear cannot hold (`clear_reach::dont_care_loads`), and of a `Depth16Unorm` at a depth
+         // a device rounding to nearest takes above Metal's truncation (`clear_value.rs`), as a
