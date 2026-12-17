@@ -15,26 +15,33 @@ struct Hw {
 
 int main()
 {
+    // Whole-pixel pipe starts (p * 848 * source / 3392) at 150%, 175%, 225% and 250%; 200% is not scaled.
+    const unsigned firsts[][3] = {{1130, 2261, 3391}, {969, 1938, 2907}, {754, 1508, 2262}, {678, 1357, 2035}};
+    unsigned mode = 0;
     for (auto dims : {std::pair<unsigned, unsigned>{4522, 3200}, {3876, 2742},
                       {3392, 2400}, {3016, 2134}, {2714, 1920}}) {
-        unsigned step = 0;
+        Axis pipe[4];
         for (unsigned p = 0; p < 4; ++p) {
-            Axis a;
+            Axis &a = pipe[p];
             assert(axis(dims.first, 3392, p * 848, 848, a));
-            if (p)
-                assert(a.step == step);
-            step = a.step;
-            assert(a.first + a.count <= dims.first);
-            for (unsigned x = 0; x < 848; ++x) {
-                auto global = static_cast<unsigned long long>(p * 848 + x) * step;
-                auto local = (static_cast<unsigned long long>(a.first) << 21) + a.phase +
-                             static_cast<unsigned long long>(x) * step;
-                assert(global == local);
-            }
+            if (p && dims.first != 3392)
+                assert(a.first == firsts[mode][p - 1]);
         }
+        // Each pipe fetches exactly the source up to where the next pipe (or the source) begins, which the
+        // scaler stretches over its 848 outputs: no source pixel is fetched by two pipes. Its step spans the
+        // range short by less than one unit per output pixel.
+        for (unsigned p = 0; p < 4; ++p) {
+            const unsigned end = p < 3 ? pipe[p + 1].first : dims.first;
+            assert(pipe[p].first + pipe[p].count == end);
+            const unsigned long long reach = 848ull * pipe[p].step;
+            assert(reach <= static_cast<unsigned long long>(pipe[p].count) << 21);
+            assert((static_cast<unsigned long long>(pipe[p].count) << 21) - reach < 848);
+        }
+        if (dims.first != 3392)
+            ++mode;
         Axis y;
         assert(axis(dims.second, 2400, 0, 2400, y));
-        assert(y.first + y.count <= dims.second);
+        assert(y.first == 0 && y.count == dims.second);
     }
 
     Hw h;
@@ -52,6 +59,10 @@ int main()
     assert(supported(s, 4522, 3200, 3392, 2400));
     program(h, b, s, 4522, 3200, 3392, 2400, 0, 0);
     assert(h.rd(b + 0xa04) == kOpModeBilinearOpaque);
+    assert(h.rd(b + 8) == 2261);
+    assert(h.rd(b) == ((3200u << 16) | 1130) && h.rd(b + 0xa40) == h.rd(b));
+    for (unsigned r = 0xa90; r <= 0xa9c; r += 4)
+        assert(h.rd(b + r) == 0);
     assert(h.rd(b + 0xc) == original[b + 0xc]);
     restore(h, b, s);
     assert(h.r == original);
@@ -61,5 +72,5 @@ int main()
     assert(!axis(4522, 3392, 3000, 848, bad));
     h.r[b + 0xa00] = 0x1002;
     assert(!capture(h, b, s, 3392, 2400));
-    std::puts("five scales: source bounds, shared split-pipe phases, register restoration and unsupported hardware guards passed");
+    std::puts("five scales: exact whole-pixel pipe fetches, zero initial phase, source bounds, register restoration and unsupported hardware guards passed");
 }
